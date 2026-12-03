@@ -3,6 +3,8 @@ import {createRequire} from 'node:module'
 
 const require = createRequire(import.meta.url)
 
+type KeyringModule = typeof import('@napi-rs/keyring')
+
 /**
  * Keychain service for storing and retrieving encryption keys
  * This abstraction allows for easier testing and mocking
@@ -15,8 +17,8 @@ export class KeychainService {
    * @returns True if deleted, false if not found
    */
   public async deletePassword(service: string, account: string): Promise<boolean> {
-    const keytar = await this.loadKeytar()
-    return keytar.deletePassword(service, account)
+    const {AsyncEntry} = await this.loadKeyring()
+    return new AsyncEntry(service, account).deletePassword()
   }
 
   /**
@@ -25,6 +27,37 @@ export class KeychainService {
    */
   public generateMasterKey(): string {
     return randomBytes(32).toString('base64')
+  }
+
+  /**
+   * Read a credential written by keytar, which CLI versions before the move to @napi-rs/keyring used.
+   * Only Windows needs this: on macOS both libraries share the same Keychain item, and the
+   * CLI had no Linux users before the move.
+   * @param service - Service name
+   * @param account - Account name
+   * @param platform - OS platform, overridable for testing
+   * @returns Password string or null if not found
+   */
+  protected async getLegacyPassword(
+    service: string,
+    account: string,
+    platform: NodeJS.Platform = process.platform,
+  ): Promise<null | string> {
+    if (platform !== 'win32') {
+      return null
+    }
+
+    try {
+      // keytar stored the password as UTF-8 under target "service/account"; keyring decodes
+      // credential blobs as UTF-16LE, so re-encode to recover the original bytes
+      const {findCredentialsAsync} = await this.loadKeyring()
+      const credentials = await findCredentialsAsync(service, `${service}/*`)
+      const legacy = credentials.find((credential) => credential.account === account)
+      return legacy ? Buffer.from(legacy.password, 'utf16le').toString('utf8') : null
+    } catch {
+      // Legacy credential is unreadable
+      return null
+    }
   }
 
   /**
@@ -37,14 +70,43 @@ export class KeychainService {
   }
 
   /**
-   * Get a password from the keychain
+   * Get a password from the keychain.
+   * Falls back to a credential written by an older CLI version (keytar) and migrates it.
    * @param service - Service name
    * @param account - Account name
    * @returns Password string or null if not found
    */
   public async getPassword(service: string, account: string): Promise<null | string> {
-    const keytar = await this.loadKeytar()
-    return keytar.getPassword(service, account)
+    const {AsyncEntry} = await this.loadKeyring()
+    const entry = new AsyncEntry(service, account)
+    const password = await entry.getPassword()
+    if (password !== null) {
+      return password
+    }
+
+    // The legacy entry is left in place so an older CLI version can still read it
+    const legacyPassword = await this.getLegacyPassword(service, account)
+    if (legacyPassword !== null) {
+      await entry.setPassword(legacyPassword)
+    }
+
+    return legacyPassword
+  }
+
+  /**
+   * Lazy load @napi-rs/keyring module
+   * @returns keyring module
+   */
+  protected async loadKeyring(): Promise<KeyringModule> {
+    try {
+      return await import('@napi-rs/keyring')
+    } catch (error) {
+      throw new Error(
+        `Could not load the OS keychain module (@napi-rs/keyring) for ${process.platform}-${process.arch}. ` +
+          'Reinstall the CLI without --omit=optional so its platform binary is installed.',
+        {cause: error},
+      )
+    }
   }
 
   /**
@@ -54,21 +116,8 @@ export class KeychainService {
    * @param password - Password to store
    */
   public async setPassword(service: string, account: string, password: string): Promise<void> {
-    const keytar = await this.loadKeytar()
-    return keytar.setPassword(service, account, password)
-  }
-
-  /**
-   * Lazy load keytar module
-   * @returns keytar module
-   */
-  private async loadKeytar(): Promise<{
-    deletePassword: (service: string, account: string) => Promise<boolean>
-    getPassword: (service: string, account: string) => Promise<null | string>
-    setPassword: (service: string, account: string, password: string) => Promise<void>
-  }> {
-    const keytar = await import('keytar')
-    return keytar.default
+    const {AsyncEntry} = await this.loadKeyring()
+    return new AsyncEntry(service, account).setPassword(password)
   }
 
   /**
