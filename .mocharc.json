@@ -1,6 +1,7 @@
 {
   "require": [
-    "ts-node/register"
+    "ts-node/register",
+    "./test/isolate-home.ts"
   ],
   "watch-extensions": [
     "ts"
