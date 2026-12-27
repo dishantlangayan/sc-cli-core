@@ -2,9 +2,18 @@ import {Command, Flags, Interfaces} from '@oclif/core'
 
 import {BrokerAuthManager} from './auth/broker-auth-manager.js'
 import {OrgManager} from './auth/org-manager.js'
+import {EnvironmentVariable} from './config/env-vars.js'
+import {DEFAULT_LOG_LEVEL, describeError, logger} from './util/logger.js'
 
 export type Flags<T extends typeof Command> = Interfaces.InferredFlags<(typeof ScCommand)['baseFlags'] & T['flags']>
 export type Args<T extends typeof Command> = Interfaces.InferredArgs<T['args']>
+
+/**
+ * oclif implements this.exit(0) by throwing, so not every error is a failure
+ */
+function isCleanExit(err: Error): boolean {
+  return (err as {oclif?: {exit?: number}}).oclif?.exit === 0
+}
 
 /**
  * A base command that provided common functionality for all sc commands.
@@ -16,7 +25,8 @@ export abstract class ScCommand<T extends typeof Command> extends Command {
   // define flags that can be inherited by any command that extends BaseCommand
   static baseFlags = {
     'log-level': Flags.option({
-      default: 'info',
+      default: DEFAULT_LOG_LEVEL,
+      env: EnvironmentVariable.SC_LOG_LEVEL,
       helpGroup: 'GLOBAL',
       options: ['debug', 'warn', 'error', 'info', 'trace'] as const,
       summary: 'Specify level for logging.',
@@ -28,16 +38,24 @@ export abstract class ScCommand<T extends typeof Command> extends Command {
   protected flags!: Flags<T>
   private _brokerAuthManager?: BrokerAuthManager
   private _orgManager?: OrgManager
+  private readonly startTime = Date.now()
 
   protected async catch(err: Error & {exitCode?: number}): Promise<unknown> {
-    // add any custom logic to handle errors from the command
-    // or simply return the parent class error handling
+    if (!isCleanExit(err)) {
+      logger.debug('Command error', describeError(err))
+      logger.trace('Command error stack', err.stack)
+    }
+
     return super.catch(err)
   }
 
-  protected async finally(_: Error | undefined): Promise<unknown> {
+  protected async finally(err: Error | undefined): Promise<unknown> {
     // called after run and catch regardless of whether or not the command errored
-    return super.finally(_)
+    logger.debug('Command finished', {
+      durationMs: Date.now() - this.startTime,
+      success: !err || isCleanExit(err),
+    })
+    return super.finally(err)
   }
 
   /**
@@ -77,5 +95,15 @@ export abstract class ScCommand<T extends typeof Command> extends Command {
     })
     this.flags = flags as Flags<T>
     this.args = args as Args<T>
+
+    logger.setLevel(this.flags['log-level'])
+    logger.debug('Command started', {
+      args,
+      command: this.id,
+      flags,
+      node: process.version,
+      platform: `${process.platform}-${process.arch}`,
+      version: this.config.version,
+    })
   }
 }

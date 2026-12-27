@@ -1,13 +1,16 @@
+import {Config} from '@oclif/core'
 import {afterEach, beforeEach, describe, it} from 'mocha'
 import {unlink} from 'node:fs/promises'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
+import sinon from 'sinon'
 
 import {BrokerAuthManager} from '../src/auth/broker-auth-manager.js'
 import {OrgManager} from '../src/auth/org-manager.js'
 import {ScCommand} from '../src/sc-command.js'
+import {DEFAULT_LOG_LEVEL, logger} from '../src/util/logger.js'
 import {MockKeychainService} from './auth/mock-keychain.js'
-import {expect} from './setup.js'
+import {expect, sandbox} from './setup.js'
 
 // Mock command class for testing
 class TestCommand extends ScCommand<typeof TestCommand> {
@@ -121,6 +124,46 @@ describe('ScCommand', () => {
       // Should be able to call methods without error
       const orgs = await manager.listOrgs()
       expect(orgs).to.be.an('array')
+    })
+  })
+
+  describe('log level', () => {
+    let errorStub: sinon.SinonStub
+
+    beforeEach(() => {
+      errorStub = sandbox.stub(console, 'error')
+    })
+
+    afterEach(() => {
+      sandbox.restore()
+      delete process.env.SC_LOG_LEVEL
+      logger.setLevel(DEFAULT_LOG_LEVEL)
+    })
+
+    async function runWith(argv: string[]): Promise<string> {
+      const config = await Config.load(process.cwd())
+      await new TestCommand(argv, config)._run()
+      return errorStub.args.flat().join('\n')
+    }
+
+    it('logs nothing by default', async () => {
+      expect(await runWith([])).to.equal('')
+    })
+
+    it('is set by --log-level, also together with --json', async () => {
+      const output = await runWith(['--log-level=debug', '--json'])
+
+      expect(output).to.include('Command started')
+      expect(output).to.match(/Command finished .*"success":true/)
+    })
+
+    it('is set by SC_LOG_LEVEL, and --log-level takes precedence', async () => {
+      process.env.SC_LOG_LEVEL = 'trace'
+      await runWith([])
+      expect(logger.getLevel()).to.equal('trace')
+
+      await runWith(['--log-level=warn'])
+      expect(logger.getLevel()).to.equal('warn')
     })
   })
 

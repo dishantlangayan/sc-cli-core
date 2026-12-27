@@ -1,4 +1,6 @@
-import axios, {AxiosInstance, AxiosRequestConfig, AxiosResponse} from 'axios'
+import axios, {AxiosInstance, AxiosRequestConfig, AxiosResponse, InternalAxiosRequestConfig} from 'axios'
+
+import {logger} from './logger.js'
 
 export type HttpAuthType = 'basic' | 'bearer'
 export type ApiType = 'cloud' | 'semp'
@@ -13,6 +15,7 @@ export interface ScConnectionOptions {
 export class ScConnection {
   private axiosInstance: AxiosInstance
   private endpointUrl: string = ''
+  private readonly requestStartTimes = new WeakMap<object, number>()
 
   constructor(baseURL: string, accessToken: string, options?: ScConnectionOptions) {
     // Validate required parameters
@@ -48,9 +51,17 @@ export class ScConnection {
     })
 
     // Add interceptors
+    this.axiosInstance.interceptors.request.use((config) => {
+      this.logRequest(config)
+      return config
+    })
     this.axiosInstance.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        this.logResponse(response)
+        return response
+      },
       (error) => {
+        this.logFailure(error)
         console.error('API Error:', error.response?.data || error.message)
         return Promise.reject(error)
       },
@@ -87,8 +98,45 @@ export class ScConnection {
     return response.data
   }
 
+  /**
+   * Describes a request for logging. Headers are left out because they contain the credentials.
+   */
+  private describeRequest(config?: InternalAxiosRequestConfig): Record<string, unknown> {
+    const startTime = config && this.requestStartTimes.get(config)
+    return {
+      method: config?.method?.toUpperCase(),
+      url: config?.url === undefined ? undefined : this.joinPaths(this.endpointUrl, config.url),
+      ...(startTime !== undefined && {durationMs: Date.now() - startTime}),
+    }
+  }
+
   private joinPaths(base: string, path: string): string {
     return `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
+  }
+
+  private logFailure(error: {
+    code?: string
+    config?: InternalAxiosRequestConfig
+    message?: string
+    response?: AxiosResponse
+  }): void {
+    // The response body is already printed by the error interceptor
+    logger.debug('API request failed', {
+      ...this.describeRequest(error.config),
+      code: error.code,
+      message: error.message,
+      status: error.response?.status,
+    })
+  }
+
+  private logRequest(config: InternalAxiosRequestConfig): void {
+    logger.debug('API request', {...this.describeRequest(config), body: config.data, params: config.params})
+    this.requestStartTimes.set(config, Date.now())
+  }
+
+  private logResponse(response: AxiosResponse): void {
+    logger.debug('API response', {...this.describeRequest(response.config), status: response.status})
+    logger.trace('API response body', response.data)
   }
 }
 

@@ -3,6 +3,7 @@ import {afterEach, beforeEach, describe, it} from 'mocha'
 import sinon, {match} from 'sinon'
 
 import {DefaultBaseUrl} from '../../src/config/env-vars.js'
+import {DEFAULT_LOG_LEVEL, logger, type LogLevel} from '../../src/util/logger.js'
 import {ScConnection} from '../../src/util/sc-connection.js'
 import {expect, sandbox} from '../setup.js'
 
@@ -13,6 +14,9 @@ interface AxiosInstanceStub {
   delete: sinon.SinonStub;
   get: sinon.SinonStub;
   interceptors: {
+    request: {
+      use: sinon.SinonStub;
+    };
     response: {
       use: sinon.SinonStub;
     };
@@ -34,6 +38,9 @@ describe('ScConnection', () => {
       delete: sandbox.stub(),
       get: sandbox.stub(),
       interceptors: {
+        request: {
+          use: sandbox.stub(),
+        },
         response: {
           use: sandbox.stub(),
         },
@@ -180,6 +187,63 @@ describe('ScConnection', () => {
     it('should throw error for empty accessToken', () => {
       expect(() => new ScConnection('https://api.example.com', '')).to.throw('accessToken is required and cannot be empty')
       expect(() => new ScConnection('https://api.example.com', '   ')).to.throw('accessToken is required and cannot be empty')
+    })
+  })
+
+  describe('logging', () => {
+    const token = 'super-secret-token'
+    const url = `${DefaultBaseUrl}/api/v2/test`
+
+    afterEach(() => {
+      logger.setLevel(DEFAULT_LOG_LEVEL)
+    })
+
+    // Sends a config through the interceptors the way axios does and returns what was logged
+    async function logExchange(level: LogLevel, failure?: object): Promise<string> {
+      logger.setLevel(level)
+      const connection = new ScConnection(DefaultBaseUrl, token)
+      expect(connection).to.exist
+      const [onRequest] = axiosInstanceStub.interceptors.request.use.firstCall.args
+      const [onResponse, onError] = axiosInstanceStub.interceptors.response.use.firstCall.args
+
+      const {headers} = axiosCreateStub.firstCall.args[0]
+      const config = onRequest({data: {name: 'env1', password: 'hunter2'}, headers, method: 'post', url: '/test'})
+      if (failure) {
+        await expect(onError(Object.assign(new Error('Request failed'), {config, ...failure}))).to.be.rejectedWith(
+          'Request failed',
+        )
+      } else {
+        onResponse({config, data: {id: 'response-id', token: 'returned-token'}, status: 200})
+      }
+
+      return consoleErrorStub.args.map((args) => args.map(String).join(' ')).join('\n')
+    }
+
+    it('logs nothing at the default level', async () => {
+      expect(await logExchange(DEFAULT_LOG_LEVEL)).to.equal('')
+    })
+
+    it('logs the request and response status at debug, without the response body', async () => {
+      const output = await logExchange('debug')
+
+      expect(output).to.include(`API request {"method":"POST","url":"${url}","body":{"name":"env1"`)
+      expect(output).to.match(/API response .*"durationMs":\d+,"status":200/)
+      expect(output).to.not.include('response-id')
+    })
+
+    it('logs the response body at trace and never logs credentials', async () => {
+      const output = await logExchange('trace')
+
+      expect(output).to.include('response-id')
+      for (const secret of [token, 'hunter2', 'returned-token']) expect(output).to.not.include(secret)
+    })
+
+    it('logs failed requests without credentials', async () => {
+      const output = await logExchange('trace', {code: 'ECONNREFUSED'})
+
+      expect(output).to.match(/API request failed .*"code":"ECONNREFUSED"/)
+      expect(output).to.include(url)
+      for (const secret of [token, 'hunter2']) expect(output).to.not.include(secret)
     })
   })
 

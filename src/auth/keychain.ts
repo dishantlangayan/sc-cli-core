@@ -1,6 +1,8 @@
 import {randomBytes} from 'node:crypto'
 import {createRequire} from 'node:module'
 
+import {describeError, logger} from '../util/logger.js'
+
 const require = createRequire(import.meta.url)
 
 type KeyringModule = typeof import('@napi-rs/keyring')
@@ -54,8 +56,9 @@ export class KeychainService {
       const credentials = await findCredentialsAsync(service, `${service}/*`)
       const legacy = credentials.find((credential) => credential.account === account)
       return legacy ? Buffer.from(legacy.password, 'utf16le').toString('utf8') : null
-    } catch {
+    } catch (error) {
       // Legacy credential is unreadable
+      logger.debug('Could not read the keychain entry of an older CLI version', describeError(error))
       return null
     }
   }
@@ -87,6 +90,7 @@ export class KeychainService {
     // The legacy entry is left in place so an older CLI version can still read it
     const legacyPassword = await this.getLegacyPassword(service, account)
     if (legacyPassword !== null) {
+      logger.debug('Migrating the keychain entry of an older CLI version')
       await entry.setPassword(legacyPassword)
     }
 

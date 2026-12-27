@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import type {EncryptedData} from './auth-types.js'
 
 import {DefaultBaseUrl, EnvironmentVariable, envVars} from '../config/env-vars.js'
+import {logger} from '../util/logger.js'
 import {ScConnection} from '../util/sc-connection.js'
 import {AuthEncryption} from './auth-encryption.js'
 import {KeychainService} from './keychain.js'
@@ -115,6 +116,17 @@ export class OrgManager {
     // Get API version: org config → env var → default 'v2'
     const apiVersion = org.apiVersion ?? envVars.getString(EnvironmentVariable.SC_API_VERSION, 'v2')
 
+    const describeSource = (stored: string | undefined, key: EnvironmentVariable) =>
+      stored === undefined ? (envVars.getString(key) === undefined ? 'default' : key) : 'stored org'
+    logger.debug('Creating Cloud API connection', {
+      apiVersion,
+      apiVersionSource: describeSource(org.apiVersion, EnvironmentVariable.SC_API_VERSION),
+      baseURL,
+      baseURLSource: describeSource(org.baseUrl, EnvironmentVariable.SC_BASE_URL),
+      org: org.orgId,
+      timeoutMs: timeout,
+    })
+
     return new ScConnection(baseURL, org.accessToken, {
       apiType: 'cloud',
       apiVersion,
@@ -166,6 +178,7 @@ export class OrgManager {
 
       // Get or create master key from OS keychain
       this.masterKey = await this.keychainService.getPassword(KEY_NAME, SERVICE_NAME)
+      const isNewMasterKey = !this.masterKey
       if (!this.masterKey) {
         // Generate new master key and store in OS keychain
         this.masterKey = this.keychainService.generateMasterKey()
@@ -177,10 +190,17 @@ export class OrgManager {
 
       // Try to load existing storage
       const fileExists = await this.fileExists()
+      logger.debug('Opening organization storage', {file: this.configFile, fileExists, isNewMasterKey})
+      if (fileExists && isNewMasterKey) {
+        logger.warn(
+          `No encryption key was found in the OS keychain, so the existing file ${this.configFile} cannot be decrypted.`,
+        )
+      }
 
       if (fileExists) {
         // Load existing file and derive key from stored salt
         await this.loadStorage(combinedKey)
+        logger.debug('Loaded organization storage', {count: this.storage?.orgs.length})
       } else {
         // Create new storage with new salt
         const salt = AuthEncryption.generateSalt()
@@ -397,6 +417,7 @@ export class OrgManager {
 
       // Atomic rename
       await rename(tempFile, this.configFile)
+      logger.debug('Saved organization storage', {count: this.storage!.orgs.length, file: this.configFile})
 
       // Set restrictive permissions (Unix only)
       if (process.platform !== 'win32') {

@@ -2,6 +2,7 @@ export enum EnvironmentVariable {
   'SC_ACCESS_TOKEN' = 'SC_ACCESS_TOKEN',
   'SC_API_VERSION' = 'SC_API_VERSION',
   'SC_BASE_URL' = 'SC_BASE_URL',
+  'SC_LOG_LEVEL' = 'SC_LOG_LEVEL',
 }
 
 export const DefaultBaseUrl = 'https://api.solace.cloud'
