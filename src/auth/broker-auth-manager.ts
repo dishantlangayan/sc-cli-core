@@ -2,6 +2,7 @@ import {mkdir, readFile, rename, unlink, writeFile} from 'node:fs/promises'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 
+import {logger} from '../util/logger.js'
 import {ScConnection} from '../util/sc-connection.js'
 import {AuthEncryption} from './auth-encryption.js'
 import {type EncryptedData} from './auth-types.js'
@@ -119,6 +120,13 @@ export class BrokerAuthManager {
     const baseURL = `${broker.sempEndpoint}:${broker.sempPort}`
     const {accessToken} = broker
 
+    logger.debug('Creating SEMP connection', {
+      authType: broker.authType,
+      baseURL,
+      broker: broker.name,
+      timeoutMs: timeout,
+    })
+
     return new ScConnection(baseURL, accessToken, {
       apiType: 'semp',
       authType: broker.authType === AuthType.BASIC ? 'basic' : 'bearer',
@@ -169,6 +177,7 @@ export class BrokerAuthManager {
 
       // Get or create master key from OS keychain
       this.masterKey = await this.keychainService.getPassword(KEY_NAME, SERVICE_NAME)
+      const isNewMasterKey = !this.masterKey
       if (!this.masterKey) {
         // Generate new master key and store in OS keychain
         this.masterKey = this.keychainService.generateMasterKey()
@@ -180,10 +189,17 @@ export class BrokerAuthManager {
 
       // Try to load existing storage
       const fileExists = await this.fileExists()
+      logger.debug('Opening broker storage', {file: this.configFile, fileExists, isNewMasterKey})
+      if (fileExists && isNewMasterKey) {
+        logger.warn(
+          `No encryption key was found in the OS keychain, so the existing file ${this.configFile} cannot be decrypted.`,
+        )
+      }
 
       if (fileExists) {
         // Load existing file and derive key from stored salt
         await this.loadStorage(combinedKey)
+        logger.debug('Loaded broker storage', {count: this.storage?.brokers.length})
       } else {
         // Create new storage with new salt
         const salt = AuthEncryption.generateSalt()
@@ -387,6 +403,7 @@ export class BrokerAuthManager {
 
       // Atomic rename
       await rename(tempFile, this.configFile)
+      logger.debug('Saved broker storage', {count: this.storage!.brokers.length, file: this.configFile})
 
       // Set restrictive permissions (Unix only)
       if (process.platform !== 'win32') {
